@@ -10,14 +10,17 @@ import { Notifications } from "@/components/ranova/Notifications";
 import { Toast } from "@/components/ranova/Toast";
 import { InstallPrompt } from "@/components/ranova/InstallPrompt";
 import { CaptureResultDialog, type CaptureOutcome } from "@/components/ranova/CaptureResultDialog";
+import { GoogleMapsProvider } from "@/components/ranova/GoogleMapsProvider";
 import { useAppStore } from "@/lib/store";
 import type { GpsPoint, User } from "@/lib/types";
 
 export default function Home() {
   return (
-    <AuthGate>
-      <RanovaApp />
-    </AuthGate>
+    <GoogleMapsProvider>
+      <AuthGate>
+        <RanovaApp />
+      </AuthGate>
+    </GoogleMapsProvider>
   );
 }
 

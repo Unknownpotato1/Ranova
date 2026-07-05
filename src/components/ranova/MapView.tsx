@@ -1,17 +1,25 @@
 "use client";
 
 import { useEffect, useRef, useState, useCallback } from "react";
-import { MapCanvas, type MapCanvasHandle, ownerColor, ownerStroke } from "@/components/ranova/MapCanvas";
+import { MapCanvas, type MapCanvasHandle } from "@/components/ranova/MapCanvas";
 import { RunTracker } from "@/components/ranova/RunTracker";
 import { Card } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Crosshair, Crown, Layers, AlertTriangle } from "lucide-react";
 import { useAppStore } from "@/lib/store";
+import { ownerColor, ownerStroke } from "@/lib/colors";
 import type { Territory, LatLng, GpsPoint } from "@/lib/types";
 
 interface MapViewProps {
   onRunComplete: (path: GpsPoint[]) => void;
+}
+
+interface BBox {
+  north: number;
+  south: number;
+  east: number;
+  west: number;
 }
 
 export function MapView({ onRunComplete }: MapViewProps) {
@@ -29,69 +37,70 @@ export function MapView({ onRunComplete }: MapViewProps) {
   const [territories, setTerritories] = useState<Territory[]>([]);
   const seededRef = useRef(false);
   const [showLegend, setShowLegend] = useState(true);
+  const lastLoadViewportRef = useRef<string>("");
 
-  // Initial map center: user location or default (SF)
-  const [center] = useState<LatLng>({ lat: 37.7749, lng: -122.4194 });
+  // Initial map center: user location or default (SF). The GoogleMap reads
+  // this once on mount — subsequent pans happen via the imperative ref.
+  const [initialCenter] = useState<LatLng>({ lat: 37.7749, lng: -122.4194 });
 
-  // When user location becomes available, pan to it (only when not tracking)
-  useEffect(() => {
-    if (userLocation && !isTracking && mapRef.current) {
-      mapRef.current.panTo(userLocation.lat, userLocation.lng);
-    }
-  }, [userLocation, isTracking]);
-
-  // Load territories around the user's location
-  const loadTerritories = useCallback(async () => {
-    if (!userLocation) return;
-    const lat = userLocation.lat;
-    const lng = userLocation.lng;
-    const span = 0.05; // ~5km
+  // ---------- Viewport-based territory loading ----------
+  // Triggered by MapCanvas's onViewportChanged (debounced 500ms inside the
+  // component). We also dedupe identical bboxes so we don't re-fetch on
+  // tiny movements that round to the same bounds.
+  const loadTerritoriesInBbox = useCallback(async (bbox: BBox) => {
+    const key = `${bbox.north.toFixed(5)},${bbox.south.toFixed(5)},${bbox.east.toFixed(5)},${bbox.west.toFixed(5)}`;
+    if (key === lastLoadViewportRef.current) return;
+    lastLoadViewportRef.current = key;
     try {
-      const res = await fetch(`/api/territories?north=${lat + span}&south=${lat - span}&east=${lng + span}&west=${lng - span}`);
+      const res = await fetch(
+        `/api/territories?north=${bbox.north}&south=${bbox.south}&east=${bbox.east}&west=${bbox.west}`,
+      );
       const data = await res.json();
       if (data?.ok) {
         const list: Territory[] = data.territories ?? [];
         setTerritories(list);
         setVisibleTerritories(list);
       }
-    } catch {}
-  }, [userLocation, setVisibleTerritories]);
+    } catch {
+      // network error — keep showing existing territories
+    }
+  }, [setVisibleTerritories]);
 
-  // Seed demo data on first GPS fix
-  const seedDemo = useCallback(async () => {
+  const handleViewportChanged = useCallback((bbox: BBox) => {
+    loadTerritoriesInBbox(bbox);
+  }, [loadTerritoriesInBbox]);
+
+  // ---------- Demo seeding on first GPS fix ----------
+  // (only runs once, then the viewport-based loader takes over)
+  useEffect(() => {
     if (!userLocation) return;
     if (seededRef.current) return;
-    seededRef.current = true;
-    try {
-      await fetch(`/api/seed?lat=${userLocation.lat}&lng=${userLocation.lng}`, { method: "POST" });
-      await loadTerritories();
-    } catch {
-      seededRef.current = false; // allow retry on next tick
-    }
-  }, [userLocation, loadTerritories]);
-
-  // Seed + load on first GPS fix
-  useEffect(() => {
-    if (!userLocation) return;
     let cancelled = false;
     (async () => {
-      await seedDemo();
-      if (cancelled) return;
-      await loadTerritories();
+      seededRef.current = true;
+      try {
+        await fetch(`/api/seed?lat=${userLocation.lat}&lng=${userLocation.lng}`, { method: "POST" });
+        if (cancelled) return;
+        // After seeding, kick the map into re-emitting its viewport by
+        // panning to the user's location. This triggers onViewportChanged,
+        // which loads the freshly-seeded territories.
+        mapRef.current?.panTo(userLocation.lat, userLocation.lng);
+      } catch {
+        seededRef.current = false;
+      }
     })();
     return () => { cancelled = true; };
-  }, [userLocation?.lat, userLocation?.lng, seedDemo, loadTerritories]);
+  }, [userLocation?.lat, userLocation?.lng]);
 
-  // Refresh territories periodically
+  // Pan to user location once on first GPS fix (when not actively running).
   useEffect(() => {
-    if (!userLocation) return;
-    const id = setInterval(() => {
-      loadTerritories();
-    }, 20000);
-    return () => clearInterval(id);
-  }, [userLocation, loadTerritories]);
+    if (userLocation && !isTracking && mapRef.current) {
+      mapRef.current.panTo(userLocation.lat, userLocation.lng);
+      mapRef.current.setZoom(17);
+    }
+  }, [userLocation?.lat, userLocation?.lng, isTracking]);
 
-  // Compute selected territory from list (derived state, not stored)
+  // Compute selected territory from list (derived state, not stored).
   const selected = selectedTerritoryId
     ? territories.find((t) => t.id === selectedTerritoryId) ?? null
     : null;
@@ -147,7 +156,7 @@ export function MapView({ onRunComplete }: MapViewProps) {
       <div className="relative flex-1 min-h-0">
         <MapCanvas
           ref={mapRef}
-          center={center}
+          center={initialCenter}
           zoom={16}
           userLocation={userLocation}
           territories={territories}
@@ -156,6 +165,7 @@ export function MapView({ onRunComplete }: MapViewProps) {
           selectedTerritoryId={selectedTerritoryId}
           onTerritoryClick={handleTerritoryClick}
           onMapClick={handleMapClick}
+          onViewportChanged={handleViewportChanged}
           className="absolute inset-0"
         />
 
@@ -190,7 +200,8 @@ export function MapView({ onRunComplete }: MapViewProps) {
           </Card>
         )}
 
-        {/* Selected territory info */}
+        {/* Selected territory info card (the InfoWindow on the map shows
+            the same info; this card provides a persistent detail view). */}
         {selected && (
           <Card className="absolute left-3 right-3 bottom-3 p-3 shadow-lg">
             <div className="flex items-start gap-3">

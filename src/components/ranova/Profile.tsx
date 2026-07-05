@@ -7,7 +7,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Crown, Flame, MapPin, Activity, LogOut, RefreshCw, Trophy, Calendar, AlertTriangle } from "lucide-react";
 import { useAppStore } from "@/lib/store";
-import { ownerColor } from "@/components/ranova/MapCanvas";
+import { ownerColor } from "@/lib/colors";
 import type { Run, Territory } from "@/lib/types";
 
 interface ProfileData {

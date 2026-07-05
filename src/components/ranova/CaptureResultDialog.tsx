@@ -4,7 +4,7 @@ import { Card } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { CheckCircle2, Crown, Trophy, X, AlertTriangle } from "lucide-react";
 import { useAppStore } from "@/lib/store";
-import { ownerColor } from "@/components/ranova/MapCanvas";
+import { ownerColor } from "@/lib/colors";
 
 export interface CaptureOutcome {
   ok: boolean;

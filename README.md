@@ -29,7 +29,7 @@ offline for the app shell (live GPS tracking obviously needs a GPS lock).
 |--------------|-------------------------------------------------------------|
 | Frontend     | Next.js 16 (App Router) · React 19 · TypeScript · Tailwind  |
 | UI           | shadcn/ui · Lucide icons                                    |
-| Maps         | Custom canvas-based renderer (Web Mercator). No API key required. Plug in Google Maps via env var (see [Map Provider](#map-provider)). |
+| Maps         | Google Maps JavaScript API via `@react-google-maps/api`. **API key required** (`NEXT_PUBLIC_GOOGLE_MAPS_API_KEY`). Missing key shows a clear in-app message. |
 | Geometry     | `@turf/turf` for polygon ops (intersect, union, difference, area, simplify) |
 | Spatial      | `geofire-common` for geohash-based viewport queries         |
 | Backend      | Next.js API routes (Node.js runtime) — Cloud Functions equivalent |
@@ -45,10 +45,14 @@ offline for the app shell (live GPS tracking obviously needs a GPS lock).
 # 1. Install dependencies
 bun install
 
-# 2. (optional) copy env vars
+# 2. Copy env vars and add your Google Maps API key (REQUIRED for the map)
 cp .env.example .env.local
-# Edit .env.local to add Firebase / Google Maps keys (optional — the app
-# works without them in sandbox/local mode).
+# Edit .env.local:
+#   - NEXT_PUBLIC_GOOGLE_MAPS_API_KEY — required for the map. Get one at
+#     https://console.cloud.google.com/google/maps-apis/credentials
+#     (enable "Maps JavaScript API", create credentials, restrict to
+#     your domain + localhost).
+#   - Firebase / FCM keys — optional for local dev.
 
 # 3. Run dev server
 bun run dev
@@ -84,6 +88,7 @@ src/
     types.ts              ← Firestore document types + DEFAULT_CAPTURE_CONFIG
     db.ts                 ← DataLayer interface + ServerInMemoryDataLayer
     store.ts              ← Zustand store (client state)
+    colors.ts             ← Per-owner color helpers (deterministic hash → HSL)
     geo/
       geometry.ts         ← Turf-based polygon ops, loop closure, simplification
       anti-cheat.ts       ← Server-side validation (speed / accuracy / density / teleport)
@@ -91,8 +96,9 @@ src/
       geohash.ts          ← Geohash helpers for viewport queries
   components/
     ranova/
-      MapCanvas.tsx       ← Canvas-based map renderer (Web Mercator projection)
-      MapView.tsx         ← Map + territory loading + run panel orchestration
+      GoogleMapsProvider.tsx ← Loads Google Maps JS API once + missing-key fallback
+      MapCanvas.tsx       ← GoogleMap-based renderer (Polygon, Polyline, InfoWindow)
+      MapView.tsx         ← Map + viewport-based territory loading + run panel orchestration
       RunTracker.tsx      ← GPS tracking + live stats + loop closure UI
       AuthGate.tsx        ← Sign-in screen
       BottomNav.tsx       ← Mobile bottom tab navigation
@@ -191,26 +197,57 @@ teleport (e.g. car transfers mid-run).
 
 ## Map Provider
 
-The default map renderer is a **self-contained canvas** that uses Web
-Mercator projection and draws a stylized grid background. It needs **no
-API key** and works offline — perfect for a PWA.
+Ranova renders the map with the **Google Maps JavaScript API** via
+`@react-google-maps/api`. A valid API key is **required** for the map to
+render — set `NEXT_PUBLIC_GOOGLE_MAPS_API_KEY` in your environment.
 
-To swap in **Google Maps JavaScript API**:
+If the key is missing or invalid at runtime, the map area shows a clear
+in-app message ("Google Maps API key missing" with a link to Google Cloud
+Console) instead of a silent blank screen. All the other UI tabs
+(Leaderboard, Profile, Notifications) still work without a key.
 
-1. Get an API key from Google Cloud Console (enable Maps JavaScript API).
-2. Restrict the key to your Vercel domain.
-3. Set `NEXT_PUBLIC_GOOGLE_MAPS_API_KEY` in `.env.local`.
-4. Install `@react-google-maps/api`:
-   ```bash
-   bun add @react-google-maps/api
-   ```
-5. Replace the `<MapCanvas>` component in `src/components/ranova/MapView.tsx`
-   with the Google Maps equivalent. The props contract (`center`, `zoom`,
-   `userLocation`, `territories`, `activeRunPath`, `onTerritoryClick`) stays
-   the same — only the rendering layer changes.
+### Getting a Google Maps API key
 
-The canvas renderer keeps the polygon drawing logic (territories, run path)
-in `MapCanvas.tsx` so the swap is local to one file.
+1. Open [Google Cloud Console → Credentials](https://console.cloud.google.com/google/maps-apis/credentials).
+2. Create or select a project.
+3. **Create Credentials → API key**.
+4. Enable the **Maps JavaScript API** for that key (Library → search for "Maps JavaScript API" → Enable).
+5. Restrict the key:
+   - **Application restrictions**: HTTP referrer — add `http://localhost:3000/*` for dev and `https://your-app.vercel.app/*` for prod.
+   - **API restrictions**: restrict to "Maps JavaScript API" only.
+6. Paste the key into `NEXT_PUBLIC_GOOGLE_MAPS_API_KEY` in `.env.local`.
+
+### What's rendered on the map
+
+- **Territories**: each territory's GeoJSON polygon is rendered as a Google
+  Maps `<Polygon>` overlay, color-coded per owner (deterministic hash → HSL).
+- **Live run path**: while a run is in progress, the GPS path is drawn as a
+  `<Polyline>` (red), updating in real time as new points stream in. A start
+  marker and current-position marker are also drawn.
+- **Closed-loop preview**: when the loop closes (within 25 m of start), the
+  path is re-rendered as a green `<Polygon>` preview so the user sees what
+  they're about to capture before submitting.
+- **User location**: a blue dot with an accuracy circle (rendered via
+  `google.maps.Circle` for the radius, since the API doesn't have a
+  first-party accuracy overlay component).
+- **InfoWindows**: clicking a territory opens a Google Maps `<InfoWindow>`
+  with owner name, area, capture date, and last-defended date.
+
+### Viewport-based territory loading
+
+`<GoogleMap>`'s `onIdle` event fires after the user finishes a pan/zoom
+gesture. `MapCanvas` debounces this (500 ms) and calls
+`onViewportChanged(bbox)` → `MapView` fetches `/api/territories?north=…&south=…&east=…&west=…`
+and updates the polygons. We also dedupe identical bboxes so tiny movements
+that round to the same bounds don't trigger re-fetches.
+
+### Custom map controls
+
+Zoom in/out, recenter, "fit my territories", and the legend toggle all sit
+as HTML buttons overlaid on the Google Map (top-right corner). They call
+the imperative Google Maps API (`map.setZoom`, `map.panTo`,
+`map.fitBounds`) via a `forwardRef` handle on `MapCanvas` — same API
+contract the old canvas version exposed.
 
 ---
 

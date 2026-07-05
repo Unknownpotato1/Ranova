@@ -6,7 +6,7 @@ import { Avatar, AvatarFallback } from "@/components/ui/avatar";
 import { Badge } from "@/components/ui/badge";
 import { Crown, Trophy, Medal } from "lucide-react";
 import type { User } from "@/lib/types";
-import { ownerColor } from "@/components/ranova/MapCanvas";
+import { ownerColor } from "@/lib/colors";
 import { useAppStore } from "@/lib/store";
 
 export function Leaderboard() {
