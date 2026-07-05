@@ -59,3 +59,9 @@ worklog.md
 # Local SQLite (Ranova doesn't use Prisma, but the scaffold created this)
 db/
 prisma/
+
+# Scaffold artifacts not needed in the Ranova repo
+/.zscripts/
+/examples/
+/mini-services/
+Caddyfile
