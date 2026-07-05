@@ -52,3 +52,10 @@ prompt
 server.log
 # Skills directory
 /skills/
+
+# Internal agent worklog (not part of the project)
+worklog.md
+
+# Local SQLite (Ranova doesn't use Prisma, but the scaffold created this)
+db/
+prisma/
