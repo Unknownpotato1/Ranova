@@ -1,0 +1,235 @@
+"use client";
+
+import { useEffect, useRef, useState, useCallback } from "react";
+import { MapCanvas, type MapCanvasHandle, ownerColor, ownerStroke } from "@/components/ranova/MapCanvas";
+import { RunTracker } from "@/components/ranova/RunTracker";
+import { Card } from "@/components/ui/card";
+import { Button } from "@/components/ui/button";
+import { Badge } from "@/components/ui/badge";
+import { Crosshair, Crown, Layers, AlertTriangle } from "lucide-react";
+import { useAppStore } from "@/lib/store";
+import type { Territory, LatLng, GpsPoint } from "@/lib/types";
+
+interface MapViewProps {
+  onRunComplete: (path: GpsPoint[]) => void;
+}
+
+export function MapView({ onRunComplete }: MapViewProps) {
+  const userLocation = useAppStore((s) => s.userLocation);
+  const isTracking = useAppStore((s) => s.isTracking);
+  const activeRunPath = useAppStore((s) => s.activeRunPath);
+  const currentUser = useAppStore((s) => s.currentUser);
+  const units = useAppStore((s) => s.units);
+  const showToast = useAppStore((s) => s.showToast);
+  const setVisibleTerritories = useAppStore((s) => s.setVisibleTerritories);
+  const selectedTerritoryId = useAppStore((s) => s.selectedTerritoryId);
+  const setSelectedTerritoryId = useAppStore((s) => s.setSelectedTerritoryId);
+
+  const mapRef = useRef<MapCanvasHandle | null>(null);
+  const [territories, setTerritories] = useState<Territory[]>([]);
+  const seededRef = useRef(false);
+  const [showLegend, setShowLegend] = useState(true);
+
+  // Initial map center: user location or default (SF)
+  const [center] = useState<LatLng>({ lat: 37.7749, lng: -122.4194 });
+
+  // When user location becomes available, pan to it (only when not tracking)
+  useEffect(() => {
+    if (userLocation && !isTracking && mapRef.current) {
+      mapRef.current.panTo(userLocation.lat, userLocation.lng);
+    }
+  }, [userLocation, isTracking]);
+
+  // Load territories around the user's location
+  const loadTerritories = useCallback(async () => {
+    if (!userLocation) return;
+    const lat = userLocation.lat;
+    const lng = userLocation.lng;
+    const span = 0.05; // ~5km
+    try {
+      const res = await fetch(`/api/territories?north=${lat + span}&south=${lat - span}&east=${lng + span}&west=${lng - span}`);
+      const data = await res.json();
+      if (data?.ok) {
+        const list: Territory[] = data.territories ?? [];
+        setTerritories(list);
+        setVisibleTerritories(list);
+      }
+    } catch {}
+  }, [userLocation, setVisibleTerritories]);
+
+  // Seed demo data on first GPS fix
+  const seedDemo = useCallback(async () => {
+    if (!userLocation) return;
+    if (seededRef.current) return;
+    seededRef.current = true;
+    try {
+      await fetch(`/api/seed?lat=${userLocation.lat}&lng=${userLocation.lng}`, { method: "POST" });
+      await loadTerritories();
+    } catch {
+      seededRef.current = false; // allow retry on next tick
+    }
+  }, [userLocation, loadTerritories]);
+
+  // Seed + load on first GPS fix
+  useEffect(() => {
+    if (!userLocation) return;
+    let cancelled = false;
+    (async () => {
+      await seedDemo();
+      if (cancelled) return;
+      await loadTerritories();
+    })();
+    return () => { cancelled = true; };
+  }, [userLocation?.lat, userLocation?.lng, seedDemo, loadTerritories]);
+
+  // Refresh territories periodically
+  useEffect(() => {
+    if (!userLocation) return;
+    const id = setInterval(() => {
+      loadTerritories();
+    }, 20000);
+    return () => clearInterval(id);
+  }, [userLocation, loadTerritories]);
+
+  // Compute selected territory from list (derived state, not stored)
+  const selected = selectedTerritoryId
+    ? territories.find((t) => t.id === selectedTerritoryId) ?? null
+    : null;
+
+  const handleTerritoryClick = (t: Territory) => {
+    setSelectedTerritoryId(t.id);
+  };
+
+  const handleMapClick = () => {
+    setSelectedTerritoryId(null);
+  };
+
+  const handleRecenter = () => {
+    if (userLocation && mapRef.current) {
+      mapRef.current.panTo(userLocation.lat, userLocation.lng);
+      mapRef.current.setZoom(17);
+    }
+  };
+
+  const handleFitMyTerritories = () => {
+    if (!currentUser) return;
+    const mine = territories.filter((t) => t.ownerId === currentUser.id);
+    if (mine.length === 0) {
+      showToast("You have no territory yet. Run to capture some!", "default");
+      return;
+    }
+    let north = -Infinity, south = Infinity, east = -Infinity, west = Infinity;
+    for (const t of mine) {
+      const polys = t.polygon.type === "Polygon"
+        ? [t.polygon.coordinates as [number, number][][]]
+        : (t.polygon as unknown as { coordinates: [number, number][][][] }).coordinates;
+      for (const ring of polys) {
+        for (const [lng, lat] of ring[0]) {
+          if (lat > north) north = lat;
+          if (lat < south) south = lat;
+          if (lng > east) east = lng;
+          if (lng < west) west = lng;
+        }
+      }
+    }
+    mapRef.current?.fitBounds({ north, south, east, west });
+  };
+
+  const fmtArea = (km2: number) => {
+    if (units === "mi") return `${(km2 / 2.58999).toFixed(3)} mi²`;
+    if (km2 < 0.01) return `${(km2 * 1_000_000).toFixed(0)} m²`;
+    return `${km2.toFixed(4)} km²`;
+  };
+
+  return (
+    <div className="flex flex-col h-full">
+      {/* Map */}
+      <div className="relative flex-1 min-h-0">
+        <MapCanvas
+          ref={mapRef}
+          center={center}
+          zoom={16}
+          userLocation={userLocation}
+          territories={territories}
+          activeRunPath={activeRunPath.map((p) => ({ lat: p.lat, lng: p.lng }))}
+          loopClosed={false}
+          selectedTerritoryId={selectedTerritoryId}
+          onTerritoryClick={handleTerritoryClick}
+          onMapClick={handleMapClick}
+          className="absolute inset-0"
+        />
+
+        {/* Top-right controls */}
+        <div className="absolute right-3 top-3 flex flex-col gap-2">
+          <Button size="sm" variant="secondary" className="h-9 w-9 p-0 shadow-md" onClick={handleRecenter} aria-label="Recenter">
+            <Crosshair className="h-4 w-4" />
+          </Button>
+          <Button size="sm" variant="secondary" className="h-9 w-9 p-0 shadow-md" onClick={handleFitMyTerritories} aria-label="Fit my territories">
+            <Crown className="h-4 w-4" />
+          </Button>
+          <Button size="sm" variant="secondary" className="h-9 w-9 p-0 shadow-md" onClick={() => setShowLegend((s) => !s)} aria-label="Toggle legend">
+            <Layers className="h-4 w-4" />
+          </Button>
+        </div>
+
+        {/* Legend */}
+        {showLegend && territories.length > 0 && (
+          <Card className="absolute left-3 top-3 p-2 max-w-[180px] shadow-md">
+            <div className="text-xs font-semibold text-muted-foreground mb-1">Nearby kingdoms</div>
+            <div className="space-y-1 max-h-32 overflow-y-auto">
+              {territories.slice(0, 8).map((t) => (
+                <div key={t.id} className="flex items-center gap-1.5 text-xs">
+                  <div className="h-2.5 w-2.5 rounded-sm" style={{ backgroundColor: ownerColor(t.ownerId, 0.85), border: `1px solid ${ownerStroke(t.ownerId)}` }} />
+                  <span className="truncate flex-1">{t.ownerName}</span>
+                </div>
+              ))}
+              {territories.length > 8 && (
+                <div className="text-xs text-muted-foreground">+{territories.length - 8} more</div>
+              )}
+            </div>
+          </Card>
+        )}
+
+        {/* Selected territory info */}
+        {selected && (
+          <Card className="absolute left-3 right-3 bottom-3 p-3 shadow-lg">
+            <div className="flex items-start gap-3">
+              <div className="h-10 w-10 rounded-md flex items-center justify-center text-white font-bold" style={{ backgroundColor: ownerColor(selected.ownerId, 0.85) }}>
+                {selected.ownerName.charAt(0).toUpperCase()}
+              </div>
+              <div className="flex-1 min-w-0">
+                <div className="font-semibold text-sm truncate">{selected.ownerName}&apos;s kingdom</div>
+                <div className="text-xs text-muted-foreground">
+                  {fmtArea(selected.areaKm2)} · captured {new Date(selected.capturedAt).toLocaleDateString()}
+                </div>
+                <div className="text-xs text-muted-foreground mt-0.5">
+                  Last defended: {new Date(selected.lastDefendedAt).toLocaleDateString()}
+                </div>
+              </div>
+              {selected.ownerId === currentUser?.id && (
+                <Badge variant="outline" className="bg-emerald-50 border-emerald-300 text-emerald-700 text-[10px]">
+                  yours
+                </Badge>
+              )}
+            </div>
+          </Card>
+        )}
+
+        {/* PWA foreground warning */}
+        {isTracking && (
+          <div className="absolute left-3 right-3 top-3 bg-amber-50 border border-amber-300 rounded-md p-2 text-xs text-amber-800 flex items-start gap-2 shadow-md">
+            <AlertTriangle className="h-4 w-4 flex-shrink-0 mt-0.5" />
+            <div>
+              <strong>Keep app in foreground.</strong> iOS pauses GPS in background. Don&apos;t lock your screen during a run.
+            </div>
+          </div>
+        )}
+      </div>
+
+      {/* Bottom panel: RunTracker */}
+      <div className="flex-shrink-0 bg-white border-t border-slate-200 p-3 max-h-[45vh] overflow-y-auto">
+        <RunTracker onComplete={onRunComplete} />
+      </div>
+    </div>
+  );
+}

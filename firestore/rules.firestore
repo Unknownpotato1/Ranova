@@ -1,0 +1,79 @@
+rules_version = '2';
+
+// Ranova Firestore security rules.
+//
+// CRITICAL: territory writes (create / update / delete) MUST only happen
+// via Cloud Functions (or the Next.js API route, which uses the Admin SDK).
+// Clients are NEVER allowed to write territories directly — otherwise a
+// malicious client could just PUT any polygon they want.
+//
+// Schema (collections):
+//   users/{uid}             — profile + aggregated stats
+//   territories/{tid}       — polygon + owner
+//   runs/{rid}              — raw GPS path + outcome
+//   notifications/{nid}     — per-user in-app notifications
+//   leaderboard/{uid}       — denormalized leaderboard entry (optional)
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ---------- Users ----------
+    // A user can read any profile (needed for leaderboard + map labels).
+    // A user can write ONLY their own profile, and only the fields that
+    // are not server-controlled (stats like totalAreaKm2, currentStreak
+    // are updated by the capture Cloud Function, not by the client).
+    match /users/{userId} {
+      allow read: if true;
+      allow create: if request.auth != null && request.auth.uid == userId;
+      allow update: if request.auth != null && request.auth.uid == userId
+                    && request.resource.data.diff(resource.data)
+                       .affectedKeys()
+                       .hasOnly(['displayName', 'photoURL']);
+      allow delete: if request.auth != null && request.auth.uid == userId;
+    }
+
+    // ---------- Territories ----------
+    // READ: anyone (territories are visible on the public map).
+    // WRITE: NEVER from the client. Only Cloud Functions / Admin SDK.
+    match /territories/{territoryId} {
+      allow read: if true;
+      allow write: if false; // <-- clients cannot write territories, period.
+    }
+
+    // ---------- Runs ----------
+    // A user can read their own runs, but runs are written by the capture
+    // Cloud Function (which validates the path server-side). Clients can
+    // submit a run for processing, but the run document is only created
+    // by the server after anti-cheat validation passes.
+    match /runs/{runId} {
+      allow read: if request.auth != null && resource.data.userId == request.auth.uid;
+      allow create: if false; // server-only
+      allow update, delete: if false;
+    }
+
+    // ---------- Notifications ----------
+    // A user can read + mark-read their own notifications. Notifications
+    // are created by the capture Cloud Function when territory changes.
+    match /notifications/{notificationId} {
+      allow read: if request.auth != null && resource.data.userId == request.auth.uid;
+      allow create: if false; // server-only
+      allow update: if request.auth != null
+                    && resource.data.userId == request.auth.uid
+                    && request.resource.data.diff(resource.data)
+                       .affectedKeys().hasOnly(['read']);
+      allow delete: if request.auth != null && resource.data.userId == request.auth.uid;
+    }
+
+    // ---------- Leaderboard (denormalized, optional) ----------
+    // Read-only from the client. Refreshed by a scheduled Cloud Function.
+    match /leaderboard/{userId} {
+      allow read: if true;
+      allow write: if false;
+    }
+
+    // Default: deny everything else.
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

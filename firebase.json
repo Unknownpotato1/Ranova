@@ -1,0 +1,10 @@
+{
+  "firestore": {
+    "rules": "firestore/rules.firestore",
+    "indexes": "firestore/indexes.firestore"
+  },
+  "functions": {
+    "source": "functions",
+    "runtime": "nodejs20"
+  }
+}
