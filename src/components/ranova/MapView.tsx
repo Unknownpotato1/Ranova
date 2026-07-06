@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState, useCallback } from "react";
-import { MapCanvas, type MapCanvasHandle } from "@/components/ranova/MapCanvas";
+import { MapCanvas } from "@/components/ranova/MapCanvas";
 import { RunTracker } from "@/components/ranova/RunTracker";
 import { Card } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -10,6 +10,7 @@ import { Crosshair, Crown, Layers, AlertTriangle } from "lucide-react";
 import { useAppStore } from "@/lib/store";
 import { ownerColor, ownerStroke } from "@/lib/colors";
 import type { Territory, LatLng, GpsPoint } from "@/lib/types";
+import type { MapCanvasHandle } from "@/components/ranova/MapCanvas";
 
 interface MapViewProps {
   onRunComplete: (path: GpsPoint[]) => void;
@@ -39,9 +40,13 @@ export function MapView({ onRunComplete }: MapViewProps) {
   const [showLegend, setShowLegend] = useState(true);
   const lastLoadViewportRef = useRef<string>("");
 
-  // Initial map center: user location or default (SF). The GoogleMap reads
-  // this once on mount — subsequent pans happen via the imperative ref.
+  // Initial map center: user location or default (SF). The map reads this
+  // once on mount — subsequent pans happen via the imperative ref.
   const [initialCenter] = useState<LatLng>({ lat: 37.7749, lng: -122.4194 });
+  // Default zoom 14 (about 4km × 4km viewport) — wide enough that seeded
+  // demo territories (placed ~1.3-1.7km from center) are visible without
+  // requiring a GPS fix first.
+  const INITIAL_ZOOM = 14;
 
   // ---------- Viewport-based territory loading ----------
   // Triggered by MapCanvas's onViewportChanged (debounced 500ms inside the
@@ -70,27 +75,32 @@ export function MapView({ onRunComplete }: MapViewProps) {
     loadTerritoriesInBbox(bbox);
   }, [loadTerritoriesInBbox]);
 
-  // ---------- Demo seeding on first GPS fix ----------
-  // (only runs once, then the viewport-based loader takes over)
+  // ---------- Demo seeding on first GPS fix OR on mount (whichever first) ----------
+  // Seeds 5 demo AI players near the map center so the map isn't empty.
+  // Also runs on mount with the default SF center — that way users without
+  // GPS permission still see seeded territories (they can re-center on
+  // themselves later via the Recenter button).
   useEffect(() => {
-    if (!userLocation) return;
+    const seedLat = userLocation?.lat ?? initialCenter.lat;
+    const seedLng = userLocation?.lng ?? initialCenter.lng;
     if (seededRef.current) return;
     let cancelled = false;
     (async () => {
       seededRef.current = true;
       try {
-        await fetch(`/api/seed?lat=${userLocation.lat}&lng=${userLocation.lng}`, { method: "POST" });
+        await fetch(`/api/seed?lat=${seedLat}&lng=${seedLng}`, { method: "POST" });
         if (cancelled) return;
-        // After seeding, kick the map into re-emitting its viewport by
-        // panning to the user's location. This triggers onViewportChanged,
-        // which loads the freshly-seeded territories.
-        mapRef.current?.panTo(userLocation.lat, userLocation.lng);
+        // Kick the map into re-emitting its viewport so the freshly-seeded
+        // territories load. A tiny pan is enough to trigger moveend.
+        if (mapRef.current) {
+          mapRef.current.panTo(seedLat, seedLng);
+        }
       } catch {
         seededRef.current = false;
       }
     })();
     return () => { cancelled = true; };
-  }, [userLocation?.lat, userLocation?.lng]);
+  }, [userLocation?.lat, userLocation?.lng, initialCenter.lat, initialCenter.lng]);
 
   // Pan to user location once on first GPS fix (when not actively running).
   useEffect(() => {
@@ -157,7 +167,7 @@ export function MapView({ onRunComplete }: MapViewProps) {
         <MapCanvas
           ref={mapRef}
           center={initialCenter}
-          zoom={16}
+          zoom={INITIAL_ZOOM}
           userLocation={userLocation}
           territories={territories}
           activeRunPath={activeRunPath.map((p) => ({ lat: p.lat, lng: p.lng }))}

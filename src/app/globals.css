@@ -120,3 +120,24 @@
     @apply bg-background text-foreground;
   }
 }
+
+/* ---------- Leaflet fixes ---------- */
+/* Ensure Leaflet's container doesn't break flex layouts */
+.leaflet-container {
+  font: inherit;
+  background: #e8eef3;
+}
+/* Popups should match the app's font */
+.leaflet-popup-content-wrapper {
+  border-radius: 8px;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.15);
+}
+.leaflet-popup-content {
+  margin: 10px 12px;
+  line-height: 1.4;
+}
+/* Attribution compact */
+.leaflet-control-attribution {
+  font-size: 10px;
+  background: rgba(255, 255, 255, 0.8) !important;
+}

@@ -29,7 +29,7 @@ offline for the app shell (live GPS tracking obviously needs a GPS lock).
 |--------------|-------------------------------------------------------------|
 | Frontend     | Next.js 16 (App Router) · React 19 · TypeScript · Tailwind  |
 | UI           | shadcn/ui · Lucide icons                                    |
-| Maps         | Google Maps JavaScript API via `@react-google-maps/api`. **API key required** (`NEXT_PUBLIC_GOOGLE_MAPS_API_KEY`). Missing key shows a clear in-app message. |
+| Maps         | Leaflet + OpenStreetMap tiles. **No API key required.** |
 | Geometry     | `@turf/turf` for polygon ops (intersect, union, difference, area, simplify) |
 | Spatial      | `geofire-common` for geohash-based viewport queries         |
 | Backend      | Next.js API routes (Node.js runtime) — Cloud Functions equivalent |
@@ -45,14 +45,10 @@ offline for the app shell (live GPS tracking obviously needs a GPS lock).
 # 1. Install dependencies
 bun install
 
-# 2. Copy env vars and add your Google Maps API key (REQUIRED for the map)
+# 2. (optional) copy env vars — the app works with zero configuration
 cp .env.example .env.local
-# Edit .env.local:
-#   - NEXT_PUBLIC_GOOGLE_MAPS_API_KEY — required for the map. Get one at
-#     https://console.cloud.google.com/google/maps-apis/credentials
-#     (enable "Maps JavaScript API", create credentials, restrict to
-#     your domain + localhost).
-#   - Firebase / FCM keys — optional for local dev.
+# Edit .env.local only if you want to wire up Firebase / push notifications.
+# The map uses Leaflet + OpenStreetMap — no API key needed.
 
 # 3. Run dev server
 bun run dev
@@ -96,8 +92,8 @@ src/
       geohash.ts          ← Geohash helpers for viewport queries
   components/
     ranova/
-      GoogleMapsProvider.tsx ← Loads Google Maps JS API once + missing-key fallback
-      MapCanvas.tsx       ← GoogleMap-based renderer (Polygon, Polyline, InfoWindow)
+      MapCanvas.tsx       ← SSR-safe wrapper (lazy-loads Leaflet only on client)
+      MapCanvasClient.tsx ← Leaflet-based renderer (Polygon, Polyline, Popup, CircleMarker)
       MapView.tsx         ← Map + viewport-based territory loading + run panel orchestration
       RunTracker.tsx      ← GPS tracking + live stats + loop closure UI
       AuthGate.tsx        ← Sign-in screen
@@ -197,57 +193,74 @@ teleport (e.g. car transfers mid-run).
 
 ## Map Provider
 
-Ranova renders the map with the **Google Maps JavaScript API** via
-`@react-google-maps/api`. A valid API key is **required** for the map to
-render — set `NEXT_PUBLIC_GOOGLE_MAPS_API_KEY` in your environment.
-
-If the key is missing or invalid at runtime, the map area shows a clear
-in-app message ("Google Maps API key missing" with a link to Google Cloud
-Console) instead of a silent blank screen. All the other UI tabs
-(Leaderboard, Profile, Notifications) still work without a key.
-
-### Getting a Google Maps API key
-
-1. Open [Google Cloud Console → Credentials](https://console.cloud.google.com/google/maps-apis/credentials).
-2. Create or select a project.
-3. **Create Credentials → API key**.
-4. Enable the **Maps JavaScript API** for that key (Library → search for "Maps JavaScript API" → Enable).
-5. Restrict the key:
-   - **Application restrictions**: HTTP referrer — add `http://localhost:3000/*` for dev and `https://your-app.vercel.app/*` for prod.
-   - **API restrictions**: restrict to "Maps JavaScript API" only.
-6. Paste the key into `NEXT_PUBLIC_GOOGLE_MAPS_API_KEY` in `.env.local`.
+Ranova renders the map with **Leaflet** using free **OpenStreetMap** tiles.
+No API key, no billing, no rate limits to worry about. The app works out of
+the box with zero map configuration.
 
 ### What's rendered on the map
 
-- **Territories**: each territory's GeoJSON polygon is rendered as a Google
-  Maps `<Polygon>` overlay, color-coded per owner (deterministic hash → HSL).
+- **Territories**: each territory's GeoJSON polygon is rendered as a Leaflet
+  `<Polygon>` overlay, color-coded per owner (deterministic hash → HSL).
+  Clicking a polygon opens a Leaflet `<Popup>` with owner name, area,
+  capture date, and last-defended date.
 - **Live run path**: while a run is in progress, the GPS path is drawn as a
-  `<Polyline>` (red), updating in real time as new points stream in. A start
-  marker and current-position marker are also drawn.
+  `<Polyline>` (red), updating in real time as new points stream in. A
+  start marker and current-position marker (both `<CircleMarker>`) are
+  also drawn.
 - **Closed-loop preview**: when the loop closes (within 25 m of start), the
   path is re-rendered as a green `<Polygon>` preview so the user sees what
   they're about to capture before submitting.
-- **User location**: a blue dot with an accuracy circle (rendered via
-  `google.maps.Circle` for the radius, since the API doesn't have a
-  first-party accuracy overlay component).
-- **InfoWindows**: clicking a territory opens a Google Maps `<InfoWindow>`
-  with owner name, area, capture date, and last-defended date.
+- **User location**: a blue `<CircleMarker>` with an accuracy circle
+  (rendered via `L.circle` for the radius).
 
 ### Viewport-based territory loading
 
-`<GoogleMap>`'s `onIdle` event fires after the user finishes a pan/zoom
-gesture. `MapCanvas` debounces this (500 ms) and calls
-`onViewportChanged(bbox)` → `MapView` fetches `/api/territories?north=…&south=…&east=…&west=…`
-and updates the polygons. We also dedupe identical bboxes so tiny movements
-that round to the same bounds don't trigger re-fetches.
+Leaflet's `moveend` / `zoomend` events fire after the user finishes a
+pan/zoom gesture. `MapCanvasClient` debounces these (500 ms) and calls
+`onViewportChanged(bbox)` → `MapView` fetches
+`/api/territories?north=…&south=…&east=…&west=…` and updates the polygons.
+We also dedupe identical bboxes so tiny movements that round to the same
+bounds don't trigger re-fetches.
 
 ### Custom map controls
 
 Zoom in/out, recenter, "fit my territories", and the legend toggle all sit
-as HTML buttons overlaid on the Google Map (top-right corner). They call
-the imperative Google Maps API (`map.setZoom`, `map.panTo`,
-`map.fitBounds`) via a `forwardRef` handle on `MapCanvas` — same API
-contract the old canvas version exposed.
+as HTML buttons overlaid on the Leaflet map (top-right corner). They call
+the imperative Leaflet API (`map.setZoom`, `map.panTo`, `map.fitBounds`)
+via a `forwardRef` handle on `MapCanvas`.
+
+### SSR safety
+
+Leaflet accesses `window` at module-eval time, which breaks Next.js
+server-side rendering. To work around this:
+
+- `src/components/ranova/MapCanvas.tsx` is an SSR-safe wrapper that uses a
+  `useEffect`-gated dynamic `import()` to load the actual Leaflet-based
+  component only on the client.
+- `src/components/ranova/MapCanvasClient.tsx` contains the real
+  implementation with all the `react-leaflet` and `leaflet` imports.
+
+This pattern keeps the Leaflet module off the server bundle entirely while
+preserving the same `<MapCanvas ref={…} …props />` API contract that
+`MapView` consumes.
+
+### Swapping tile providers
+
+To use a different tile provider (e.g. Carto, Stadia Maps, Mapbox),
+replace the `<TileLayer>` `url` prop in `MapCanvasClient.tsx`:
+
+```tsx
+<TileLayer
+  attribution='&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors'
+  url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png"
+  maxZoom={20}
+/>
+```
+
+Popular free alternatives:
+- **Carto Light**: `https://{s}.basemaps.cartocdn.com/light_all/{z}/{x}/{y}{r}.png`
+- **Carto Dark**: `https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png`
+- **Esri World Imagery** (satellite): `https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}`
 
 ---
 
